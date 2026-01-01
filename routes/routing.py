@@ -1,45 +1,80 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 import requests
 
 router = APIRouter()
 
-# Mock coordinates for Hyderabad for testing
-COORDS = {
-    "secunderabad": (17.4399, 78.4983),
-    "kukatpally": (17.4933, 78.3997),
-    "gachibowli": (17.4401, 78.3489),
-    "miyapur": (17.4967, 78.3578),
-    "raheja mindspace": (17.4483, 78.3915)
-}
-
-def get_coords(place: str):
-    place = place.lower().strip()
-    if place in COORDS:
-        return COORDS[place]
-    raise HTTPException(status_code=400, detail=f"Unknown location: {place}")
-
-# -----------------------------
-# MAIN ROUTE API
-# -----------------------------
-@router.get("/route")
-def get_route(source: str, destination: str):
+# -----------------------------------------
+# Step 1: Convert place names to coordinates
+# -----------------------------------------
+def geocode_location(place: str):
     try:
-        src_lat, src_lon = get_coords(source)
-        dst_lat, dst_lon = get_coords(destination)
+        url = f"https://nominatim.openstreetmap.org/search?q={place}&format=json&limit=1"
+        resp = requests.get(url, headers={"User-Agent": "SmartCommute/1.0"})
+        data = resp.json()
 
-        # Simple mock path (no external APIs needed)
-        route = {
-            "points": [
-                {"lat": src_lat, "lon": src_lon},
-                {"lat": (src_lat + dst_lat) / 2, "lon": (src_lon + dst_lon) / 2},
-                {"lat": dst_lat, "lon": dst_lon}
-            ],
-            "distance_km": round(((abs(src_lat - dst_lat) + abs(src_lon - dst_lon)) * 111), 2),
-            "hazards": 1,
-            "safety_score": 70
-        }
+        if not data:
+            return None
 
-        return route
+        return float(data[0]["lat"]), float(data[0]["lon"])
+    except:
+        return None
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+
+# -----------------------------------------
+# Step 2: Fetch route from OSRM
+# -----------------------------------------
+def fetch_route(lat1, lon1, lat2, lon2):
+    try:
+        url = (
+            f"http://router.project-osrm.org/route/v1/driving/"
+            f"{lon1},{lat1};{lon2},{lat2}?overview=full&geometries=geojson"
+        )
+
+        resp = requests.get(url)
+        data = resp.json()
+
+        if "routes" not in data:
+            return None
+
+        coords = data["routes"][0]["geometry"]["coordinates"]
+
+        # OSRM returns [lon, lat] → convert to [lat, lon]
+        polyline = [[c[1], c[0]] for c in coords]
+
+        return polyline
+    except:
+        return None
+
+
+# -----------------------------------------
+# FINAL API ENDPOINT
+# -----------------------------------------
+@router.get("/route")
+def get_route(source: str = Query(...), destination: str = Query(...)):
+    # Convert names to coordinates
+    src = geocode_location(source)
+    dst = geocode_location(destination)
+
+    if not src or not dst:
+        raise HTTPException(status_code=404, detail="Location not found")
+
+    src_lat, src_lon = src
+    dst_lat, dst_lon = dst
+
+    # Get route polyline
+    polyline = fetch_route(src_lat, src_lon, dst_lat, dst_lon)
+
+    if not polyline:
+        raise HTTPException(status_code=500, detail="Route not available")
+
+    # Dummy AI safety scores (your model can replace this later)
+    hazards = 2
+    ai_risk = 1
+    safety_score = 85
+
+    return {
+        "polyline": polyline,
+        "hazards": hazards,
+        "ai_risk": ai_risk,
+        "safety_score": safety_score,
+    }
